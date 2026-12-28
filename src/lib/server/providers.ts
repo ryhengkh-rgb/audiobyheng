@@ -1,6 +1,6 @@
 
 import { buildCombinedPrompt, buildDirection, type SectionInfo } from "../direction";
-import { ACCENTS, type AccentId, type SynthesisSettings } from "../options";
+import { ACCENTS, type AccentId, type LanguageId, type SynthesisSettings } from "../options";
 
 export type Voice = {
   /** Official provider voice name, sent to the API. */
@@ -15,7 +15,9 @@ export type ProviderId = "gemini" | "openai";
 export type Provider = {
   id: ProviderId;
   name: string;
-  model: () => string;
+  model: (language: LanguageId) => string;
+  /** Languages the provider's documentation lists for its speech models. */
+  languages: LanguageId[];
   isConfigured: () => boolean;
   voices: Voice[];
   /**
@@ -101,13 +103,42 @@ const GEMINI_VOICES: Voice[] = [
 
 const geminiKey = () => env("GEMINI_API_KEY") ?? env("GOOGLE_API_KEY");
 
+/**
+ * Gemini 3.8 TTS reads the text verbatim and takes the direction separately.
+ * Older models take both in one prompt.
+ */
+const takesSeparateStyle = (model: string) => !/^gemini-(2\.5|3\.1)-/.test(model);
+
+/** Gemini 3.8 returns a complete WAV file; older models return bare PCM. */
+export function stripWavHeader(bytes: Uint8Array): { pcm: Uint8Array; sampleRate?: number } {
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (bytes.length < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return { pcm: bytes };
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let sampleRate: number | undefined;
+  for (let at = 12; at + 8 <= bytes.length; ) {
+    const size = view.getUint32(at + 4, true);
+    const start = at + 8;
+    if (tag(at) === "fmt " && start + 16 <= bytes.length) {
+      const [encoding, channels, bits] = [view.getUint16(start, true), view.getUint16(start + 2, true), view.getUint16(start + 14, true)];
+      if ((encoding !== 1 && encoding !== 0xfffe) || channels !== 1 || bits !== 16) break;
+      sampleRate = view.getUint32(start + 4, true);
+    }
+    if (tag(at) === "data" && sampleRate) return { pcm: bytes.subarray(start, Math.min(start + size, bytes.length)), sampleRate };
+    at = start + size + (size % 2);
+  }
+  throw new TtsError("The voice service returned audio in an unexpected format.", 502);
+}
+
 type GeminiResponse = {
   candidates?: { content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] }; finishReason?: string }[];
 };
 
 async function geminiOnce(text: string, settings: SynthesisSettings, section: SectionInfo, signal: AbortSignal): Promise<Uint8Array> {
   const base = env("GEMINI_API_BASE_URL") ?? "https://generativelanguage.googleapis.com";
-  const model = gemini.model();
+  const model = gemini.model(settings.language);
+  const parts = takesSeparateStyle(model)
+    ? [{ text, speech_metadata: { style: buildDirection(settings, section) } }]
+    : [{ text: buildCombinedPrompt(text, settings, section) }];
   const res = await providerFetch(
     "Google Gemini",
     `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -115,7 +146,7 @@ async function geminiOnce(text: string, settings: SynthesisSettings, section: Se
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey()! },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: buildCombinedPrompt(text, settings, section) }] }],
+        contents: [{ role: "user", parts }],
         generationConfig: {
           responseModalities: ["AUDIO"],
           // Low temperature keeps delivery consistent from section to section.
@@ -134,17 +165,23 @@ async function geminiOnce(text: string, settings: SynthesisSettings, section: Se
     console.error("[tts] Gemini returned no audio. finishReason:", data.candidates?.[0]?.finishReason);
     throw new TtsError("The voice service didn't return any audio for this section. Please try again.", 502, true);
   }
-  const rate = Number(part.inlineData.mimeType?.match(/rate=(\d+)/)?.[1] ?? 24000);
+  const { pcm, sampleRate } = stripWavHeader(new Uint8Array(Buffer.from(part.inlineData.data, "base64")));
+  const rate = sampleRate ?? Number(part.inlineData.mimeType?.match(/rate=(\d+)/)?.[1] ?? 24000);
   if (rate !== gemini.sampleRate) {
     throw new TtsError("The voice service returned audio in an unexpected format.", 502);
   }
-  return new Uint8Array(Buffer.from(part.inlineData.data, "base64"));
+  return pcm;
 }
 
 export const gemini: Provider = {
   id: "gemini",
   name: "Google Gemini TTS",
-  model: () => env("GEMINI_TTS_MODEL") ?? "gemini-2.5-flash-preview-tts",
+  // Google lists Khmer only for the Gemini 3.8 speech models.
+  model: (language) =>
+    language === "km"
+      ? (env("GEMINI_KHMER_TTS_MODEL") ?? "gemini-3.8-flash-tts")
+      : (env("GEMINI_TTS_MODEL") ?? "gemini-2.5-flash-preview-tts"),
+  languages: ["en", "km"],
   isConfigured: () => Boolean(geminiKey()),
   voices: GEMINI_VOICES,
   accents: ACCENTS.map((a) => a.id),
@@ -182,6 +219,8 @@ export const openai: Provider = {
   id: "openai",
   name: "OpenAI TTS",
   model: () => env("OPENAI_TTS_MODEL") ?? "gpt-4o-mini-tts",
+  // Khmer is not in the language list of OpenAI's text-to-speech guide.
+  languages: ["en"],
   isConfigured: () => Boolean(env("OPENAI_API_KEY")),
   voices: OPENAI_VOICES,
   accents: ACCENTS.map((a) => a.id),
@@ -196,7 +235,7 @@ export const openai: Provider = {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${env("OPENAI_API_KEY")}` },
         body: JSON.stringify({
-          model: openai.model(),
+          model: openai.model(settings.language),
           voice: settings.voiceId,
           input: text,
           // gpt-4o-mini-tts takes free-form voice instructions; the `speed`
@@ -214,9 +253,9 @@ export const openai: Provider = {
 
 export const PROVIDERS: Provider[] = [gemini, openai];
 
-/** The provider to use: TTS_PROVIDER if set, else the first one with credentials. */
-export function getProvider(requested?: string): Provider | undefined {
-  const configured = PROVIDERS.filter((p) => p.isConfigured());
+/** The provider to use: TTS_PROVIDER if set, else the first one with credentials that speaks the language. */
+export function getProvider(requested?: string, language: LanguageId = "en"): Provider | undefined {
+  const configured = PROVIDERS.filter((p) => p.isConfigured() && p.languages.includes(language));
   if (requested) return configured.find((p) => p.id === requested);
   const preferred = env("TTS_PROVIDER");
   return configured.find((p) => p.id === preferred) ?? configured[0];

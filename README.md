@@ -16,6 +16,15 @@ Turn English text into clear, natural, and engaging speech. Paste a script, choo
 - **Audio player** with play/pause, seek, time and duration, volume, restart and playback speed. Nothing plays until you press Play.
 - **Download** as `english-voice-YYYYMMDD-HHMMSS.mp3` (default) or `.wav`.
 
+## Khmer (ភាសាខ្មែរ)
+
+Choose **Khmer** under **Language** at the top of the page. English is the default.
+
+- **Engine:** Google Gemini only, so it needs `GEMINI_API_KEY`. Google lists Khmer for its Gemini 3.8 speech models, and Khmer requests use `gemini-3.8-flash-tts`. OpenAI's text-to-speech guide does not list Khmer.
+- **Settings:** voice, speech style, speed, pitch, pauses, Pronunciation Help and audio format work as in English. Accent and English-Learner Mode are English-only and are hidden.
+- **Long scripts** are split at ។ and ៕ first, then at clause marks, spaces and word boundaries. A cut never falls inside a character cluster (a consonant with its subscripts, vowels and signs).
+- **Downloads** are named `khmer-voice-YYYYMMDD-HHMMSS`.
+
 ## Voice engines (you need one API key)
 
 Both supported engines are AI voice models that take natural-language voice directions. That is what makes the conversational, warm delivery possible.
@@ -25,6 +34,8 @@ Both supported engines are AI voice models that take natural-language voice dire
 | Server variable | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | `OPENAI_API_KEY` |
 | Default model | `gemini-2.5-flash-preview-tts` | `gpt-4o-mini-tts` |
 | Get a key | https://aistudio.google.com/apikey | https://platform.openai.com/api-keys |
+
+**Models being retired.** Google scheduled `gemini-2.5-flash-preview-tts` to shut down in late 2026, and OpenAI will shut down `gpt-4o-mini-tts` on January 6, 2027. If English stops working with Gemini, set `GEMINI_TTS_MODEL=gemini-3.8-flash-tts`; the app sends that model the request format it expects.
 
 Some notes on how the settings are applied:
 

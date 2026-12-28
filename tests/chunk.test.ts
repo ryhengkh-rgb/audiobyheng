@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitIntoSections, splitSentences } from "@/lib/chunk";
+import { isSafeKhmerCut, splitIntoSections, splitKhmerSentences, splitSentences } from "@/lib/chunk";
 
 describe("splitSentences", () => {
   it("does not split abbreviations, titles, decimals, initials or URLs", () => {
@@ -80,5 +80,75 @@ describe("splitIntoSections", () => {
       expect(s.text).not.toMatch(/(\d|Dr\.)$/);
     }
     expect(sections.map((s) => s.text).join(" ")).toBe(text);
+  });
+});
+
+describe("splitKhmerSentences", () => {
+  const split = (t: string) => {
+    const pieces = splitKhmerSentences(t);
+    expect(pieces.join("")).toBe(t);
+    return pieces.map((p) => p.trim());
+  };
+
+  it("splits at ។ and ៕ with or without a space after them", () => {
+    expect(split("ខ្ញុំទៅផ្សារ។អ្នកទៅណា? គាត់នៅផ្ទះ។ ចប់៕")).toEqual(["ខ្ញុំទៅផ្សារ។", "អ្នកទៅណា?", "គាត់នៅផ្ទះ។", "ចប់៕"]);
+  });
+
+  it("keeps ។ល។ (etc.), closing quotes, abbreviations, decimals and URLs whole", () => {
+    expect(split("មានផ្លែស្វាយ ចេក ។ល។ គាត់និយាយថា «មកនេះ!» ហើយដើរ។")).toEqual(["មានផ្លែស្វាយ ចេក ។ល។", "គាត់និយាយថា «មកនេះ!»", "ហើយដើរ។"]);
+    expect(split("ក្នុងឆ្នាំ ព.ស. ២៥៦៨ តម្លៃ ៣.៥ ដុល្លារ នៅ www.example.com?a=1 ជាមួយ Dr. Sok។")).toHaveLength(1);
+  });
+});
+
+describe("splitIntoSections in Khmer", () => {
+  const phrase = "ខ្ញុំស្រឡាញ់ភាសាខ្មែរនិងស្ត្រីកម្ពុជាដែលធ្វើការក្នុងក្រុមហ៊ុន";
+  /** Checks limits, lost text and every cut point; returns the section texts. */
+  const check = (text: string, max: number) => {
+    const texts = splitIntoSections(text, max, "km").map((s) => s.text);
+    let at = 0;
+    for (const t of texts) {
+      expect(t.length).toBeLessThanOrEqual(max);
+      const found = text.indexOf(t, at);
+      expect(text.slice(at, found).trim()).toBe("");
+      if (found > 0) expect(isSafeKhmerCut(text, found)).toBe(true);
+      at = found + t.length;
+    }
+    expect(text.slice(at).trim()).toBe("");
+    return texts;
+  };
+
+  it("splits long text at sentence marks without adding spaces", () => {
+    const text = `${phrase}។`.repeat(40);
+    const texts = check(text, 500);
+    expect(texts.length).toBeGreaterThan(1);
+    for (const t of texts) expect(t).toMatch(/។$/);
+    expect(texts.join("")).toBe(text);
+  });
+
+  it("splits a sentence with no spaces between words, never inside a cluster", () => {
+    for (let max = 20; max < 90; max++) check(phrase.repeat(12), max);
+  });
+
+  it("stays safe when the browser has no word segmenter", () => {
+    const Segmenter = Intl.Segmenter;
+    try {
+      Object.assign(Intl, { Segmenter: undefined });
+      for (let max = 10; max < 60; max++) check(phrase.repeat(5), max);
+    } finally {
+      Object.assign(Intl, { Segmenter });
+    }
+  });
+
+  it("prefers spaces and zero-width spaces, and keeps numbers with their units", () => {
+    for (const t of check(`${phrase} `.repeat(20).trim(), 200)) expect(t.endsWith("ក្រុមហ៊ុន")).toBe(true);
+    for (const t of check(Array(80).fill("ស្រឡាញ់").join("\u200B"), 100)) expect(t.replace(/\u200B$/, "")).toMatch(/ស្រឡាញ់$/);
+    for (const t of check("ទម្ងន់ ២៥ គីឡូក្រាម ".repeat(40).trim(), 150)) expect(t).not.toMatch(/[០-៩]$/);
+  });
+
+  it("knows unsafe cut points", () => {
+    const word = "ស្ត្រី"; // one cluster: ស + subscript ត + subscript រ + vowel
+    for (let i = 1; i < word.length; i++) expect(isSafeKhmerCut(word, i)).toBe(false);
+    expect(isSafeKhmerCut("កខ", 1)).toBe(true);
+    expect(isSafeKhmerCut("ផ្សេងៗ", 5)).toBe(false);
   });
 });

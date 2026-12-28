@@ -1,4 +1,6 @@
-// Splits long English scripts into sections that fit a TTS request, breaking
+import type { LanguageId } from "./options";
+
+// Splits long scripts into sections that fit a TTS request, breaking
 // only at natural places: paragraphs first, then sentence endings, then
 // clause punctuation, and only as a last resort between words.
 
@@ -130,12 +132,115 @@ function splitLongSentence(sentence: string, max: number): string[] {
   return tail ? [head, ...splitLongSentence(tail, max)] : [head];
 }
 
+// ---------------------------------------------------------------------------
+// Khmer. Sentences end with ។ or ៕, usually with no space afterwards, and
+// words are not separated by spaces. Pieces keep their own whitespace, so
+// joining them gives back exactly the original text.
+// ---------------------------------------------------------------------------
+
+// "។ល។" (etc.) contains the sentence mark, so it is matched as one unit.
+const KHMER_SENTENCE_END = /(?:។\s*ល\s*។|[។៕៚])+|[.!?…]+|\n/g;
+const KHMER_LETTER = /[\u1780-\u17B3]/;
+// Vowel signs, diacritics and the coeng sign, which belong to the letter before them.
+const ATTACHES_TO_PREVIOUS = /[\u17B4-\u17D3\u17DD\u200C\u200D\p{M}]/u;
+const NEVER_STARTS_A_PIECE = /[\s\u200B។៕៚៖ៗ,.;:!?…%)\]}»”’៛]/;
+const COENG = "\u17D2";
+const DIGIT = /[\d\u17E0-\u17E9]/;
+
+/** Splits a Khmer paragraph into sentences that join back into the same text. */
+export function splitKhmerSentences(paragraph: string): string[] {
+  const sentences: string[] = [];
+  let start = 0;
+  for (const m of paragraph.matchAll(KHMER_SENTENCE_END)) {
+    const mark = m[0];
+    let end = m.index + mark.length;
+    if (end <= start) continue;
+    while (end < paragraph.length && CLOSERS.includes(paragraph[end])) end++;
+    const next = paragraph[end] ?? "";
+    if (/^[.!?…]/.test(mark)) {
+      // Leave decimals, URLs and "example.com?a=1" whole.
+      if (next && !/\s/.test(next) && (mark === "." || !KHMER_LETTER.test(next))) continue;
+      if (mark === ".") {
+        const token = (paragraph.slice(start, m.index).match(/([^\s\u200B]+)$/)?.[1] ?? "").replace(/^["'“‘(\[]+/, "").toLowerCase();
+        if (NON_TERMINAL_ABBREVIATIONS.has(token) || /^[a-z]$/.test(token)) continue;
+        // Khmer abbreviations such as "ព.ស." (Buddhist Era) and "គ.ស." (AD).
+        if (/(^|\.)[\u1780-\u17B3]$/.test(token)) continue;
+      }
+    }
+    while (end < paragraph.length && /\s/.test(paragraph[end])) end++;
+    sentences.push(paragraph.slice(start, end));
+    start = end;
+  }
+  if (start < paragraph.length) sentences.push(paragraph.slice(start));
+  return sentences;
+}
+
+/**
+ * Can Khmer text be cut just before index `i` without breaking a character
+ * cluster, a number or a Latin word? Intl.Segmenter's grapheme mode is not
+ * enough: it separates a subscript consonant from the letter it sits under.
+ */
+export function isSafeKhmerCut(s: string, i: number): boolean {
+  if (i <= 0 || i >= s.length) return false;
+  const prev = s[i - 1];
+  const next = s[i];
+  if (/[\uDC00-\uDFFF]/.test(next)) return false;
+  if (prev === COENG || prev === "\u200D" || ATTACHES_TO_PREVIOUS.test(next)) return false;
+  if (NEVER_STARTS_A_PIECE.test(next)) return false;
+  if (/[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next)) return false;
+  // "1,000", "៣.៥" and "8:30"
+  if (DIGIT.test(next) && (DIGIT.test(prev) || (/[.,:]/.test(prev) && DIGIT.test(s[i - 2] ?? "")))) return false;
+  // Currency before an amount, or an opening bracket or quote.
+  return !/[$£€¥៛(\[{«“‘]/.test(prev);
+}
+
+let khmerWords: Intl.Segmenter | undefined;
+
+/** Where to cut an over-long Khmer sentence: clause mark, space, word, then character cluster. */
+function findKhmerCut(s: string, max: number): number {
+  const last = (candidates: Iterable<number>, min: number) => {
+    let best = -1;
+    for (const i of candidates) if (i > min && i <= max && i > best && isSafeKhmerCut(s, i)) best = i;
+    return best;
+  };
+  const endsOf = (re: RegExp) => Array.from(s.slice(0, max + 1).matchAll(re), (m) => m.index + m[0].length);
+  // Keep a number with the unit or month after it ("២៥ គីឡូក្រាម").
+  const notAfterNumber = (i: number) => !DIGIT.test(s.slice(0, i).trimEnd().slice(-1));
+
+  let cut = last(endsOf(/៖\s*|[;:,—–]\s+/g), max * 0.3);
+  if (cut < 0) cut = last(endsOf(/\s+/g).filter(notAfterNumber), max * 0.3);
+  // Zero-width spaces are typed between Khmer words to mark line breaks.
+  if (cut < 0) cut = last(endsOf(/\u200B+/g).filter(notAfterNumber), max * 0.3);
+  if (cut < 0 && typeof Intl.Segmenter === "function") {
+    khmerWords ??= new Intl.Segmenter("km", { granularity: "word" });
+    // Read past the limit so the last word inside it is seen whole.
+    const words = Array.from(khmerWords.segment(s.slice(0, max + 100)), (w) => w.index);
+    cut = last(words.filter(notAfterNumber), max * 0.3);
+  }
+  if (cut < 0) cut = last(Array.from({ length: max }, (_, i) => i + 1), 0);
+  return cut > 0 ? cut : max;
+}
+
+function splitKhmerParagraph(paragraph: string, max: number): string[] {
+  return splitKhmerSentences(paragraph).flatMap((sentence) => {
+    const pieces: string[] = [];
+    let rest = sentence;
+    while (rest.trimEnd().length > max) {
+      const cut = findKhmerCut(rest, max);
+      pieces.push(rest.slice(0, cut));
+      rest = rest.slice(cut);
+    }
+    pieces.push(rest);
+    return pieces;
+  });
+}
+
 /**
  * Splits a script into ordered sections of at most `maxChars` characters.
  * Short paragraphs are packed together (keeping their paragraph breaks) so
  * the model sees natural context and there are as few joins as possible.
  */
-export function splitIntoSections(text: string, maxChars: number): Section[] {
+export function splitIntoSections(text: string, maxChars: number, language: LanguageId = "en"): Section[] {
   const normalized = text.replace(/\r\n?/g, "\n").trim();
   if (!normalized) return [];
 
@@ -161,11 +266,15 @@ export function splitIntoSections(text: string, maxChars: number): Section[] {
     }
 
     // Long paragraph: pack whole sentences.
-    const pieces = splitSentences(paragraph).flatMap((sentence) => splitLongSentence(sentence, maxChars));
+    const khmer = language === "km";
+    const pieces = khmer
+      ? splitKhmerParagraph(paragraph, maxChars)
+      : splitSentences(paragraph).flatMap((sentence) => splitLongSentence(sentence, maxChars));
+    const glue = khmer ? "" : " ";
     for (const piece of pieces) {
       // Single newlines inside a paragraph (dialogue lines) are kept as spaces here.
-      if (current && current.length + 1 + piece.length > maxChars) flush("sentence");
-      current = current ? current + " " + piece : piece;
+      if (current && (current + glue + piece).trimEnd().length > maxChars) flush("sentence");
+      current = current ? current + glue + piece : piece;
     }
     flush("paragraph");
   }

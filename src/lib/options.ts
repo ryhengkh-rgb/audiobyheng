@@ -1,5 +1,13 @@
 // Shared option definitions used by both the browser UI and the API routes.
 
+export const LANGUAGES = [
+  { id: "en", label: "English" },
+  { id: "km", label: "Khmer", nativeLabel: "ភាសាខ្មែរ" },
+] as const;
+
+export type LanguageId = (typeof LANGUAGES)[number]["id"];
+export const DEFAULT_LANGUAGE: LanguageId = "en";
+
 export const ACCENTS = [
   {
     id: "en-US",
@@ -114,6 +122,25 @@ export const STYLES = [
 ] as const;
 
 export type StyleId = (typeof STYLES)[number]["id"];
+
+/** Replacements for the styles whose wording is about English lessons. */
+const KHMER_STYLE_TEXT: Partial<Record<StyleId, { summary: string; direction: string }>> = {
+  educational: {
+    summary: "Clear, patient, and suitable for lessons and explanations.",
+    direction: STYLES.find((s) => s.id === "educational")!.direction,
+  },
+  "friendly-teacher": {
+    summary: "Supportive, clear, patient, and easy to understand.",
+    direction:
+      "Supportive, kind, and patient, like a friendly teacher. Clear articulation that is easy to follow, while still sounding natural.",
+  },
+};
+
+/** The summary and voice direction of a style, worded for the chosen language. */
+export function styleText(id: StyleId, language: LanguageId): { summary: string; direction: string } {
+  const style = STYLES.find((s) => s.id === id)!;
+  return (language === "km" && KHMER_STYLE_TEXT[id]) || style;
+}
 export const DEFAULT_STYLE: StyleId = "conversational-warm";
 
 export const LEARNER_MODES = [
@@ -204,9 +231,12 @@ export const MAX_PRONUNCIATION_LENGTH = 100;
 export const MAX_TOTAL_CHARS = 50_000;
 
 export type SynthesisSettings = {
+  language: LanguageId;
+  /** English only. Ignored for Khmer. */
   accent: AccentId;
   voiceId: string;
   style: StyleId;
+  /** English only. Always "off" for Khmer. */
   learnerMode: LearnerModeId;
   speed: SpeedValue;
   pitch: PitchId;
@@ -214,6 +244,7 @@ export type SynthesisSettings = {
   pronunciations: PronunciationEntry[];
 };
 
+export const findLanguage = (id: string) => LANGUAGES.find((l) => l.id === id);
 export const findAccent = (id: string) => ACCENTS.find((a) => a.id === id);
 export const findStyle = (id: string) => STYLES.find((s) => s.id === id);
 export const findLearnerMode = (id: string) => LEARNER_MODES.find((m) => m.id === id);
