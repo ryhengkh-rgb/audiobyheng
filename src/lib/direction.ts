@@ -5,6 +5,7 @@ import {
   findPitch,
   findSpeed,
   findStyle,
+  styleText,
   type SynthesisSettings,
 } from "./options";
 
@@ -16,6 +17,8 @@ export type SectionInfo = { index: number; total: number };
  * pacing stay consistent from start to finish.
  */
 export function buildDirection(settings: SynthesisSettings, section?: SectionInfo): string {
+  if (settings.language === "km") return buildKhmerDirection(settings, section);
+
   const accent = findAccent(settings.accent);
   const style = findStyle(settings.style);
   const learner = findLearnerMode(settings.learnerMode);
@@ -55,7 +58,41 @@ export function buildDirection(settings: SynthesisSettings, section?: SectionInf
 }
 
 /**
- * A single prompt for models (such as Gemini TTS) that take the direction and
+ * Khmer voice direction. It is sent as the style of a verbatim transcript, so
+ * it stays shorter than the English one and has no accent or learner mode.
+ */
+function buildKhmerDirection(settings: SynthesisSettings, section?: SectionInfo): string {
+  const lines = [
+    "Language: Speak Khmer (Cambodian) like a native speaker from Phnom Penh, with clear standard Khmer pronunciation.",
+    `Speech style: ${styleText(settings.style, "km").direction}`,
+  ];
+  for (const [name, option] of [
+    ["Pace", findSpeed(settings.speed)],
+    ["Pitch", findPitch(settings.pitch)],
+    ["Pauses", findPause(settings.pause)],
+  ] as const) {
+    if (option?.direction) lines.push(`${name}: ${option.direction}`);
+  }
+  lines.push(
+    "Pronunciation: Say every word completely. Read numbers, dates, times and prices in Khmer, whether written with Khmer or Western digits. Repeat the word or phrase before the sign ៗ. Say foreign names and words naturally.",
+  );
+
+  const entries = settings.pronunciations.filter((p) => p.written.trim() && p.guidance.trim());
+  if (entries.length) {
+    lines.push(
+      "Custom pronunciations: " + entries.map((p) => `"${p.written.trim()}" is pronounced "${p.guidance.trim()}"`).join("; ") + ".",
+    );
+  }
+  if (section && section.total > 1) {
+    lines.push(
+      `Continuity: This is part ${section.index + 1} of ${section.total} of one continuous recording. Keep the same voice, energy, pace, pitch and volume throughout.`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * A single prompt for models (such as Gemini 2.5 TTS) that take the direction and
  * the script together. The script is included exactly as written.
  */
 export function buildCombinedPrompt(text: string, settings: SynthesisSettings, section?: SectionInfo): string {

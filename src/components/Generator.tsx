@@ -10,12 +10,14 @@ import {
   CONVERSATIONAL_WARM_DIRECTION,
   DEFAULT_ACCENT,
   DEFAULT_FORMAT,
+  DEFAULT_LANGUAGE,
   DEFAULT_LEARNER_MODE,
   DEFAULT_PAUSE,
   DEFAULT_PITCH,
   DEFAULT_SPEED,
   DEFAULT_STYLE,
   FORMATS,
+  LANGUAGES,
   LEARNER_MODES,
   MAX_PRONUNCIATIONS,
   MAX_PRONUNCIATION_LENGTH,
@@ -24,8 +26,10 @@ import {
   PITCHES,
   SPEEDS,
   STYLES,
+  styleText,
   type AccentId,
   type FormatId,
+  type LanguageId,
   type LearnerModeId,
   type PauseId,
   type PitchId,
@@ -39,17 +43,32 @@ import AudioPlayer from "./AudioPlayer";
 type ProviderInfo = {
   id: string;
   name: string;
-  model: string;
+  languages: { id: LanguageId; model: string }[];
   maxSectionChars: number;
   accents: { id: AccentId; label: string; available: boolean }[];
   voices: { id: string; label: string; gender: "female" | "male"; description: string }[];
 };
 type Config = { configured: boolean; defaultProvider: string | null; providers: ProviderInfo[] };
 
-type Result = { samples: Float32Array; sampleRate: number; sections: number; createdAt: Date; settingsKey: string };
+type Result = { samples: Float32Array; sampleRate: number; sections: number; language: LanguageId; createdAt: Date; settingsKey: string };
 type AudioFile = { url: string; format: FormatId; filename: string; bytes: number };
 
-const PLACEHOLDER = "Hello and welcome. Enter the English text you would like to turn into natural speech.";
+const COPY = {
+  en: {
+    title: "English Speaking Voice Generator",
+    subtitle: "Turn English text into clear, natural, and engaging speech.",
+    textLabel: "Enter English Text",
+    placeholder: "Hello and welcome. Enter the English text you would like to turn into natural speech.",
+    pronunciationExample: { written: "Siem Reap", guidance: "See-em Ree-ap" },
+  },
+  km: {
+    title: "Khmer Voice Generator",
+    subtitle: "Turn Khmer text into clear, natural speech.",
+    textLabel: "Enter Khmer Text",
+    placeholder: "សួស្តី! សូមស្វាគមន៍មកកាន់កម្មវិធីបង្កើតសំឡេងភាសាខ្មែរ។",
+    pronunciationExample: { written: "Facebook", guidance: "ហ្វេសប៊ុក" },
+  },
+} as const;
 const nf = new Intl.NumberFormat("en-US");
 
 const fieldClass =
@@ -69,6 +88,10 @@ function Field({ label, hint, children }: { label: string; hint?: React.ReactNod
 }
 
 export default function Generator() {
+  const [language, setLanguage] = useState<LanguageId>(DEFAULT_LANGUAGE);
+  const khmer = language === "km";
+  const languageLabel = LANGUAGES.find((l) => l.id === language)!.label;
+  const copy = COPY[language];
   const [text, setText] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -113,22 +136,40 @@ export default function Generator() {
     loadConfig();
   }, [loadConfig]);
 
-  const provider = config?.providers.find((p) => p.id === providerId);
+  // Engines that speak the chosen language. The engine picked for English is
+  // remembered, so switching to Khmer and back restores it.
+  const engines = useMemo(
+    () => config?.providers.filter((p) => p.languages.some((l) => l.id === language)) ?? [],
+    [config, language],
+  );
+  const provider = engines.find((p) => p.id === providerId) ?? (khmer ? engines[0] : undefined);
+  const model = provider?.languages.find((l) => l.id === language)?.model;
+  const khmerUnavailable = khmer && config?.configured && !provider;
   const maxSectionChars = provider?.maxSectionChars ?? 1500;
 
   // Pick the first voice when the engine changes or the current voice isn't offered.
   const effectiveVoiceId = provider?.voices.some((v) => v.id === voiceId) ? voiceId : (provider?.voices[0]?.id ?? "");
 
   const settings: SynthesisSettings = useMemo(
-    () => ({ accent, voiceId: effectiveVoiceId, style, learnerMode, speed, pitch, pause, pronunciations }),
-    [accent, effectiveVoiceId, style, learnerMode, speed, pitch, pause, pronunciations],
+    () => ({
+      language,
+      accent: khmer ? DEFAULT_ACCENT : accent,
+      voiceId: effectiveVoiceId,
+      style,
+      learnerMode: khmer ? "off" : learnerMode,
+      speed,
+      pitch,
+      pause,
+      pronunciations,
+    }),
+    [language, khmer, accent, effectiveVoiceId, style, learnerMode, speed, pitch, pause, pronunciations],
   );
-  const settingsKey = JSON.stringify({ providerId, text, settings });
+  const settingsKey = JSON.stringify({ providerId: provider?.id, text, settings });
 
   const charCount = text.length;
   const sectionCount = useMemo(
-    () => (charCount > maxSectionChars ? splitIntoSections(text, maxSectionChars).length : 1),
-    [text, charCount, maxSectionChars],
+    () => (charCount > maxSectionChars ? splitIntoSections(text, maxSectionChars, language).length : 1),
+    [text, charCount, maxSectionChars, language],
   );
   const overLimit = charCount > MAX_TOTAL_CHARS;
 
@@ -147,7 +188,7 @@ export default function Generator() {
         if (cancelled) return;
         const mime = FORMATS.find((f) => f.id === format)!.mime;
         url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-        setAudio({ url, format, filename: timestampedFilename(result.createdAt, format), bytes: bytes.byteLength });
+        setAudio({ url, format, filename: timestampedFilename(result.createdAt, format, result.language), bytes: bytes.byteLength });
       } catch {
         if (!cancelled) {
           setError(
@@ -169,7 +210,7 @@ export default function Generator() {
   const handleGenerate = async () => {
     setError(null);
     if (!text.trim()) {
-      setError("Please enter some English text before generating audio.");
+      setError(`Please enter some ${languageLabel} text before generating audio.`);
       return;
     }
     if (overLimit) {
@@ -201,7 +242,7 @@ export default function Generator() {
         signal: controller.signal,
         onProgress: setProgress,
       });
-      setResult({ ...out, createdAt: new Date(), settingsKey });
+      setResult({ ...out, language, createdAt: new Date(), settingsKey });
     } catch (err) {
       if (controller.signal.aborted) setError("Generation was cancelled.");
       else if (err instanceof GenerateError) setError(err.message);
@@ -233,7 +274,7 @@ export default function Generator() {
       const total = progress?.total ?? sectionCount;
       const done = progress?.done ?? 0;
       if (progress?.retrying) return "The voice service is busy. Retrying automatically...";
-      if (total <= 1) return "Generating English audio...";
+      if (total <= 1) return `Generating ${languageLabel} audio...`;
       return `Generating audio... Section ${Math.min(done + 1, total)} of ${total}`;
     }
     return "Combining sections into one audio file...";
@@ -245,7 +286,7 @@ export default function Generator() {
         ? 100
         : null;
 
-  const styleInfo = STYLES.find((s) => s.id === style)!;
+  const styleInfo = styleText(style, language);
   const accentLabel = ACCENTS.find((a) => a.id === accent)!.label;
   const stale = result && result.settingsKey !== settingsKey;
   const duration = result ? result.samples.length / result.sampleRate : 0;
@@ -259,8 +300,8 @@ export default function Generator() {
         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm">
           <Sparkles className="h-6 w-6" aria-hidden />
         </div>
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">English Speaking Voice Generator</h1>
-        <p className="mt-3 text-base text-slate-600 sm:text-lg">Turn English text into clear, natural, and engaging speech.</p>
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">{copy.title}</h1>
+        <p className="mt-3 text-base text-slate-600 sm:text-lg">{copy.subtitle}</p>
       </header>
 
       {configError && (
@@ -288,21 +329,55 @@ export default function Generator() {
       )}
 
       <div className="space-y-6">
+        {/* Language */}
+        <fieldset className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7" disabled={busy}>
+          <legend className="sr-only">Language</legend>
+          <p aria-hidden className="text-base font-semibold text-slate-900">
+            Language
+          </p>
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            {LANGUAGES.map((l) => (
+              <label
+                key={l.id}
+                className="flex cursor-pointer items-center justify-center rounded-xl border border-slate-300 px-3 py-2.5 text-center font-semibold text-slate-700 hover:bg-slate-50 has-checked:border-indigo-600 has-checked:bg-indigo-50 has-checked:text-indigo-700 has-focus-visible:ring-2 has-focus-visible:ring-indigo-500 has-disabled:cursor-not-allowed has-disabled:opacity-60"
+              >
+                <input type="radio" name="language" value={l.id} checked={language === l.id} onChange={() => setLanguage(l.id)} className="sr-only" />
+                <span>
+                  {l.label}
+                  {"nativeLabel" in l && (
+                    <span lang={l.id} className="font-normal">
+                      {" "}
+                      {l.nativeLabel}
+                    </span>
+                  )}
+                </span>
+              </label>
+            ))}
+          </div>
+          {khmerUnavailable && (
+            <p role="alert" className="mt-3 text-sm text-amber-800">
+              Khmer needs the Google Gemini voice engine, because OpenAI doesn&apos;t list Khmer as a supported language. Add{" "}
+              <code className="rounded bg-amber-100 px-1">GEMINI_API_KEY</code> to the server environment and restart to use it.
+            </p>
+          )}
+        </fieldset>
+
         {/* Text */}
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
           <label htmlFor="script" className="block text-base font-semibold text-slate-900">
-            Enter English Text
+            {copy.textLabel}
           </label>
           <textarea
             id="script"
+            lang={language}
             rows={9}
             value={text}
             onChange={(e) => {
               setText(e.target.value);
               setConfirmClear(false);
             }}
-            placeholder={PLACEHOLDER}
-            className="mt-3 w-full resize-y rounded-2xl border border-slate-300 bg-slate-50/60 p-4 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+            placeholder={copy.placeholder}
+            className={`mt-3 w-full resize-y rounded-2xl border border-slate-300 bg-slate-50/60 p-4 ${khmer ? "text-lg leading-loose" : "text-base leading-relaxed"} text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30`}
           />
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
             <div className="text-sm">
@@ -349,11 +424,11 @@ export default function Generator() {
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
           <h2 className="text-base font-semibold text-slate-900">Voice Settings</h2>
           <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2">
-            {config && config.providers.length > 1 && (
+            {engines.length > 1 && (
               <Field label="Voice Engine" hint="Both engines speak every accent below. You can try each to compare.">
                 {(id) => (
                   <select id={id} className={fieldClass} value={providerId} onChange={(e) => setProviderId(e.target.value)} disabled={busy}>
-                    {config.providers.map((p) => (
+                    {engines.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
@@ -363,25 +438,27 @@ export default function Generator() {
               </Field>
             )}
 
-            <Field label="English Accent">
-              {(id) => (
-                <select id={id} className={fieldClass} value={accent} onChange={(e) => setAccent(e.target.value as AccentId)} disabled={busy}>
-                  {ACCENTS.map((a) => {
-                    const available = provider ? provider.accents.find((x) => x.id === a.id)?.available : true;
-                    return (
-                      <option key={a.id} value={a.id} disabled={!available}>
-                        {a.label}
-                        {available ? "" : " (not available with this engine)"}
-                      </option>
-                    );
-                  })}
-                </select>
-              )}
-            </Field>
+            {!khmer && (
+              <Field label="English Accent">
+                {(id) => (
+                  <select id={id} className={fieldClass} value={accent} onChange={(e) => setAccent(e.target.value as AccentId)} disabled={busy}>
+                    {ACCENTS.map((a) => {
+                      const available = provider ? provider.accents.find((x) => x.id === a.id)?.available : true;
+                      return (
+                        <option key={a.id} value={a.id} disabled={!available}>
+                          {a.label}
+                          {available ? "" : " (not available with this engine)"}
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+              </Field>
+            )}
 
             <Field
               label="Voice"
-              hint={provider ? `All voices below can speak ${accentLabel}. Official ${provider.name} voice names are shown after the dash.` : undefined}
+              hint={provider ? `All voices below can speak ${khmer ? "Khmer" : accentLabel}. Official ${provider.name} voice names are shown after the dash.` : undefined}
             >
               {(id) => (
                 <select id={id} className={fieldClass} value={effectiveVoiceId} onChange={(e) => setVoiceId(e.target.value)} disabled={busy || !provider}>
@@ -393,7 +470,7 @@ export default function Generator() {
                           .filter((v) => v.gender === g)
                           .map((v) => (
                             <option key={v.id} value={v.id}>
-                              {v.label} — {v.id} ({v.description})
+                              {khmer ? v.label.replace("English", "Khmer") : v.label} — {v.id} ({v.description})
                             </option>
                           ))}
                       </optgroup>
@@ -417,17 +494,19 @@ export default function Generator() {
               )}
             </Field>
 
-            <Field label="English-Learner Mode" hint="Changes only how the text is spoken. Your written text is never changed or simplified.">
-              {(id) => (
-                <select id={id} className={fieldClass} value={learnerMode} onChange={(e) => setLearnerMode(e.target.value as LearnerModeId)} disabled={busy}>
-                  {LEARNER_MODES.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </Field>
+            {!khmer && (
+              <Field label="English-Learner Mode" hint="Changes only how the text is spoken. Your written text is never changed or simplified.">
+                {(id) => (
+                  <select id={id} className={fieldClass} value={learnerMode} onChange={(e) => setLearnerMode(e.target.value as LearnerModeId)} disabled={busy}>
+                    {LEARNER_MODES.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+            )}
 
             <Field label="Speaking Speed" hint={style === "conversational-warm" && speed !== 1 ? "The voice keeps a natural rhythm rather than mechanically speeding up every word." : undefined}>
               {(id) => (
@@ -482,7 +561,7 @@ export default function Generator() {
           <div className="mt-5 flex items-start gap-2 rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
             <p>
-              {provider ? provider.name : "The voice engine"} is an AI voice model that follows spoken directions. Accent, speech style, learner mode, speed, pitch and pauses are sent to it as a
+              {provider ? provider.name : "The voice engine"} is an AI voice model that follows spoken directions. {khmer ? "Speech style" : "Accent, speech style, learner mode"}, speed, pitch and pauses are sent to it as a
               voice direction, so it adjusts delivery naturally; speed and pitch changes are approximate rather than exact percentages. Pauses where long scripts are joined are
               set precisely by this app.
             </p>
@@ -504,7 +583,7 @@ export default function Generator() {
             </summary>
             <p className="mt-3 text-sm text-slate-600">
               Tell the voice how to say names, places, brands, technical terms, acronyms or foreign words. Your visible text is not changed — the guidance is sent to the voice
-              model as a direction, which it follows in most cases. Example: <em>Siem Reap</em> → <em>See-em Ree-ap</em>.
+              model as a direction, which it follows in most cases. Example: <em>{copy.pronunciationExample.written}</em> → <em>{copy.pronunciationExample.guidance}</em>.
             </p>
             <div className="mt-4 space-y-3">
               {pronunciations.map((p, i) => {
@@ -518,7 +597,7 @@ export default function Generator() {
                           className={`${fieldClass} mt-1`}
                           value={p.written}
                           maxLength={MAX_PRONUNCIATION_LENGTH}
-                          placeholder="Siem Reap"
+                          placeholder={copy.pronunciationExample.written}
                           onChange={(e) => updatePron(i, { written: e.target.value })}
                         />
                       </label>
@@ -528,7 +607,7 @@ export default function Generator() {
                           className={`${fieldClass} mt-1`}
                           value={p.guidance}
                           maxLength={MAX_PRONUNCIATION_LENGTH}
-                          placeholder="See-em Ree-ap"
+                          placeholder={copy.pronunciationExample.guidance}
                           onChange={(e) => updatePron(i, { guidance: e.target.value })}
                         />
                       </label>
@@ -568,12 +647,12 @@ export default function Generator() {
           <button
             type="button"
             onClick={handleGenerate}
-            disabled={busy || !config?.configured}
+            disabled={busy || !config?.configured || khmerUnavailable}
             className="flex w-full items-center justify-center gap-3 rounded-2xl bg-indigo-600 px-6 py-4 text-lg font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {busy ? (
               <>
-                <Loader2 className="h-5 w-5 animate-spin" /> Generating English audio...
+                <Loader2 className="h-5 w-5 animate-spin" /> Generating {languageLabel} audio...
               </>
             ) : (
               "Generate Audio"
@@ -637,7 +716,7 @@ export default function Generator() {
       </div>
 
       <footer className="mt-10 text-center text-xs text-slate-400">
-        {provider ? `Voice engine: ${provider.name} (${provider.model})` : null}
+        {provider ? `Voice engine: ${provider.name} (${model})` : null}
       </footer>
     </main>
   );

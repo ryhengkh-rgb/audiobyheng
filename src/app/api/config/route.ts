@@ -1,4 +1,4 @@
-import { ACCENTS } from "@/lib/options";
+import { ACCENTS, LANGUAGES } from "@/lib/options";
 import { PROVIDERS, getProvider } from "@/lib/server/providers";
 
 // Tells the browser which voice engines are configured and what they support.
@@ -13,7 +13,8 @@ export async function GET() {
     providers: PROVIDERS.filter((p) => p.isConfigured()).map((p) => ({
       id: p.id,
       name: p.name,
-      model: p.model(),
+      model: p.model("en"),
+      languages: LANGUAGES.filter((l) => p.languages.includes(l.id)).map((l) => ({ id: l.id, model: p.model(l.id) })),
       maxSectionChars: p.maxSectionChars,
       sampleRate: p.sampleRate,
       accents: ACCENTS.map((a) => ({ id: a.id, label: a.label, available: p.accents.includes(a.id) })),

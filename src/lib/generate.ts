@@ -3,7 +3,7 @@
 
 import { mergeSegments, pcm16ToFloat32, type PcmSegment } from "./audio";
 import { splitIntoSections } from "./chunk";
-import { joinGapMs, type SynthesisSettings } from "./options";
+import { findLanguage, joinGapMs, type LanguageId, type SynthesisSettings } from "./options";
 
 export type GenerateProgress =
   | { phase: "generating"; done: number; total: number; retrying?: boolean }
@@ -75,8 +75,8 @@ export async function generateSpeech(opts: {
   onProgress: (p: GenerateProgress) => void;
 }): Promise<{ samples: Float32Array; sampleRate: number; sections: number }> {
   const { text, provider, maxSectionChars, settings, signal, onProgress } = opts;
-  const sections = splitIntoSections(text, maxSectionChars);
-  if (!sections.length) throw new GenerateError("Please enter some English text before generating audio.");
+  const sections = splitIntoSections(text, maxSectionChars, settings.language);
+  if (!sections.length) throw new GenerateError(`Please enter some ${findLanguage(settings.language)!.label} text before generating audio.`);
 
   const results: { samples: Float32Array; sampleRate: number }[] = new Array(sections.length);
   let done = 0;
@@ -134,8 +134,8 @@ export async function generateSpeech(opts: {
   return { samples, sampleRate, sections: sections.length };
 }
 
-export function timestampedFilename(date: Date, ext: string): string {
+export function timestampedFilename(date: Date, ext: string, language: LanguageId): string {
   const p = (n: number) => String(n).padStart(2, "0");
   const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
-  return `english-voice-${stamp}.${ext}`;
+  return `${findLanguage(language)!.label.toLowerCase()}-voice-${stamp}.${ext}`;
 }

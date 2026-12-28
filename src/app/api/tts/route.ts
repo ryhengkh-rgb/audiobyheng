@@ -1,7 +1,10 @@
 import {
+  DEFAULT_ACCENT,
+  DEFAULT_LANGUAGE,
   MAX_PRONUNCIATION_LENGTH,
   MAX_PRONUNCIATIONS,
   findAccent,
+  findLanguage,
   findLearnerMode,
   findPause,
   findPitch,
@@ -26,7 +29,10 @@ export async function POST(req: Request) {
   }
 
   const text = typeof body.text === "string" ? body.text.trim() : "";
-  if (!text) return fail("Please enter some English text before generating audio.", 400);
+  const language = findLanguage(String(body.language ?? DEFAULT_LANGUAGE));
+  if (!language) return fail("The selected language isn't supported. Please refresh the page and try again.", 400);
+  const khmer = language.id === "km";
+  if (!text) return fail(`Please enter some ${language.label} text before generating audio.`, 400);
 
   const anyConfigured = PROVIDERS.some((p) => p.isConfigured());
   if (!anyConfigured) {
@@ -35,14 +41,15 @@ export async function POST(req: Request) {
       503,
     );
   }
-  const provider = getProvider(typeof body.provider === "string" ? body.provider : undefined);
+  const provider = getProvider(typeof body.provider === "string" ? body.provider : undefined, language.id);
+  if (!provider && khmer) return fail("Khmer speech needs the Google Gemini voice engine. Please choose it, or add a Gemini API key to the server settings.", 400);
   if (!provider) return fail("The selected voice engine isn't available. Please refresh the page and try again.", 400);
 
   if (text.length > provider.maxSectionChars) {
     return fail(`This section is too long for ${provider.name} (limit ${provider.maxSectionChars.toLocaleString("en-US")} characters).`, 413);
   }
 
-  const accent = findAccent(String(body.accent));
+  const accent = findAccent(khmer ? DEFAULT_ACCENT : String(body.accent));
   if (!accent || !provider.accents.includes(accent.id)) {
     return fail("The selected English accent isn't supported by this voice engine. Please choose another accent.", 400);
   }
@@ -50,7 +57,7 @@ export async function POST(req: Request) {
   if (!voice) return fail("The selected voice isn't available. Please choose another voice.", 400);
   const style = findStyle(String(body.style));
   if (!style) return fail("The selected speech style isn't supported. Please choose another style.", 400);
-  const learner = findLearnerMode(String(body.learnerMode));
+  const learner = findLearnerMode(khmer ? "off" : String(body.learnerMode));
   const speed = findSpeed(Number(body.speed));
   const pitch = findPitch(String(body.pitch));
   const pause = findPause(String(body.pause));
@@ -82,6 +89,7 @@ export async function POST(req: Request) {
   const total = Number.isInteger(body.sectionCount) ? (body.sectionCount as number) : 1;
 
   const settings: SynthesisSettings = {
+    language: language.id,
     accent: accent.id,
     voiceId: voice.id,
     style: style.id,
